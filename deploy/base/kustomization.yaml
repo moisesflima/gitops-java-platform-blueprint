@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: default
+
+resources:
+  - serviceaccount.yaml
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+
+commonLabels:
+  app: catalog-api
+  managed-by: kustomize
+
+commonAnnotations:
+  gitops.example.com/managed: "true"
+
+configMapGenerator:
+  - name: catalog-api-config
+    behavior: merge
+    literals:
+      - SPRING_PROFILES_ACTIVE=kubernetes
+
+images:
+  - name: ghcr.io/your-org/catalog-api
+    newTag: latest

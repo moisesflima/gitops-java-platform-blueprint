@@ -1,0 +1,43 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: dev
+
+resources:
+  - ../../base
+
+commonLabels:
+  app: catalog-api
+  environment: dev
+
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: catalog-api
+      spec:
+        replicas: 1
+        template:
+          spec:
+            containers:
+              - name: catalog-api
+                resources:
+                  requests:
+                    memory: "128Mi"
+                    cpu: "100m"
+                  limits:
+                    memory: "256Mi"
+                    cpu: "200m"
+
+images:
+  - name: ghcr.io/your-org/catalog-api
+    newTag: dev
+
+configMapGenerator:
+  - name: catalog-api-config
+    behavior: merge
+    literals:
+      - SPRING_PROFILES_ACTIVE=kubernetes,dev
+      - LOGGING_LEVEL_COM_EXAMPLE_CATALOG=DEBUG
+      - LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_WEB=DEBUG

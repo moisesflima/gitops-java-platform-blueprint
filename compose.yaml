@@ -1,0 +1,205 @@
+version: '3.8'
+
+services:
+  # Kind cluster for Kubernetes
+  kind:
+    image: kindest/node:v1.29.0
+    container_name: kind-control-plane
+    privileged: true
+    ports:
+      - "80:80"   # HTTP for Ingress
+      - "443:443" # HTTPS for Ingress
+    volumes:
+      - kind-config:/etc/kind
+      - ~/kind-data:/data
+    command: ["kind", "create", "cluster", "--name", "portfolio-gitops", "--config", "/etc/kind/kind-config.yaml"]
+
+  # Temporal Server (for Durable Workflows POC - Project B)
+  temporal:
+    image: temporalio/auto-setup:1.23.0
+    container_name: temporal-server
+    environment:
+      - DB=postgres
+      - DB_PORT=5432
+      - POSTGRES_USER=temporal
+      - POSTGRES_PWD=temporal
+      - POSTGRES_SEEDS=temporal-postgres
+      - DYNAMIC_CONFIG_FILE_PATH=config/dynamicconfig/development.yaml
+    ports:
+      - "7233:7233"   # gRPC
+      - "8233:8233"   # Metrics
+      - "8088:8080"   # Temporal UI
+    depends_on:
+      temporal-postgres:
+        condition: service_healthy
+
+  # Temporal PostgreSQL
+  temporal-postgres:
+    image: postgres:16-alpine
+    container_name: temporal-postgres
+    environment:
+      POSTGRES_DB: temporal
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: temporal
+    ports:
+      - "5433:5432"
+    volumes:
+      - temporal-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U temporal -d temporal"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Onboarding API (Durable Workflows POC)
+  onboarding-api:
+    build:
+      context: ./durable-workflows-temporal/catalog-api
+      dockerfile: Dockerfile
+    container_name: onboarding-api
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/onboarding_db
+      SPRING_DATASOURCE_USERNAME: onboarding_user
+      SPRING_DATASOURCE_PASSWORD: onboarding_pass
+      TEMPORAL_SERVICE_TARGET: temporal:7233
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:      condition: service_healthy
+      temporal:      condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Onboarding Worker (Durable Workflows POC)
+  onboarding-worker:
+    build:
+      context: ./durable-workflows-temporal/onboarding-worker
+      dockerfile: Dockerfile
+    container_name: onboarding-worker
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/onboarding_db
+      SPRING_DATASOURCE_USERNAME: onboarding_user
+      SPRING_DATASOURCE_PASSWORD: onboarding_pass
+      TEMPORAL_SERVICE_TARGET: temporal:7233
+    depends_on:
+      postgres:      condition: service_healthy
+      temporal:      condition: service_started
+      onboarding-api: condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # PostgreSQL for GitOps POC
+  postgres:
+    image: postgres:16-alpine
+    container_name: gitops-postgres
+    environment:
+      POSTGRES_DB: portfolio_db
+      POSTGRES_USER: portfolio_user
+      POSTGRES_PASSWORD: portfolio_pass
+    ports:
+      - "5432:5432"
+    volumes:
+      - gitops-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U portfolio_user -d portfolio_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # PostgreSQL for Durable Workflows POC
+  onboarding-postgres:
+    image: postgres:16-alpine
+    container_name: onboarding-postgres
+    environment:
+      POSTGRES_DB: onboarding_db
+      POSTGRES_USER: onboarding_user
+      POSTGRES_PASSWORD: onboarding_pass
+    ports:
+      - "5433:5432"
+    volumes:
+      - onboarding-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U onboarding_user -d onboarding_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Argo CD (GitOps POC - optional)
+  argocd:
+    image: argocd/argocd:latest
+    container_name: argocd-server
+    environment:
+      - ARGOCD_SERVER_APISERVER_HOST: 0.0.0.0
+    ports:
+      - "8083:80"   # HTTP
+      - "8084:443"  # HTTPS
+    depends_on:
+      kind:          condition: ready
+      postgres:      condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8083/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    volumes:
+      - argocd-certs:/tmp/certs
+
+  # Tempo (Distributed Tracing - optional)
+  tempo:
+    image: grafana/tempo:2.5.0
+    container_name: tempo
+    ports:
+      - "3200:3200"   # UI
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+    depends_on:
+      kind: condition: ready
+
+volumes:
+  kind-config:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ~/kind-config.yaml
+  kind-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ~/kind-data
+  temporal-postgres-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ~/temporal-postgres-data
+  gitops-postgres-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ~/gitops-postgres-data
+  onboarding-postgres-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ~/onboarding-postgres-data
+  argocd-certs:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ~/argocd-certs
